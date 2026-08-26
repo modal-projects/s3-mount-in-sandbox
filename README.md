@@ -53,13 +53,15 @@ refreshes them automatically.
 |---|---|---|
 | list, read, stat | ✅ | ✅ |
 | create a new file | ✅ via `mknod` (see below) | ✅ |
+| write to a new file | ✅ | ✅ |
 | delete (`--allow-delete`) | ✅ | ✅ |
 | overwrite an existing file | ❌ | ✅ (`--allow-overwrite`) |
-| append or write in place | ❌ | ❌ |
+| append, or write in place | ❌ | ❌ |
 | `mmap` a file on the mount | ❌ | ✅ |
 
-Append and in-place writes are an S3 limitation: objects are uploaded whole, in
-order, and cannot be edited after the fact. Write a new object instead.
+Writing works the way S3 does: a file is written once, in order, from the
+start, and becomes an object when it is closed. Append and in-place edits are
+not possible on any runtime — write a new object instead.
 
 ## Default runtime: three things to know
 
