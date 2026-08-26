@@ -1,75 +1,96 @@
 # Mounting S3 inside a Modal Sandbox
 
-Minimal, runnable examples of mounting an S3 bucket **from inside a Sandbox**
-with [mountpoint-s3](https://github.com/awslabs/mountpoint-s3), on both runtimes.
-
-This is not the same thing as a `CloudBucketMount`. A CBM's `mount-s3` runs on
-the worker **host** and the result is bind-mounted into the container, so the
-sandbox kernel is never a FUSE client. These examples run the FUSE daemon
-*inside* the sandbox, which is the only way to attach a bucket **after** the
-sandbox has been created.
+Mount an S3 bucket as a filesystem **from inside a running Sandbox**, using
+[mountpoint-s3](https://github.com/awslabs/mountpoint-s3). Unlike a
+`CloudBucketMount`, which is fixed when the Sandbox is created, this lets you
+attach a bucket to a Sandbox that is already running.
 
 ```
-mount_gvisor.py   driver — default runtime            ops_gvisor.py   runs inside
-mount_vm.py       driver — vm_runtime                 ops_vm.py       runs inside
+mount_gvisor.py   default runtime         ops_gvisor.py   file operations, runs inside
+mount_vm.py       vm_runtime              ops_vm.py       file operations, runs inside
 ```
 
-Each driver starts a MinIO server in its own sandbox and exposes it over an
-HTTPS tunnel, so the mount talks to a genuinely remote endpoint. Point the
-endpoint and credentials at real S3 and nothing else changes.
+Each script starts a MinIO server in a second Sandbox so the example is
+self-contained. To use real S3, point `--endpoint-url` and the credentials at
+your bucket — nothing else changes.
 
-## Results
+## Setup
 
-| operation | gVisor | VM |
+**1. Install mount-s3 in your image.**
+
+```python
+image = modal.Image.debian_slim().apt_install("curl", "fuse3").run_commands(
+    "curl -fsSL -o /tmp/m.deb https://s3.amazonaws.com/mountpoint-s3-release/latest/x86_64/mount-s3.deb",
+    "apt-get update && apt-get install -y /tmp/m.deb",
+)
+```
+
+**2. Create the Sandbox with mount permission.** A default Sandbox cannot mount
+filesystems. Pass `enable_docker_in_gvisor` to allow it:
+
+```python
+sb = modal.Sandbox.create(
+    "sleep", "infinity", image=image, app=app,
+    experimental_options={"enable_docker_in_gvisor": True},
+)
+```
+
+**3. Mount the bucket from inside the Sandbox.**
+
+```bash
+mkdir -p /mnt/s3
+AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+  mount-s3 my-bucket /mnt/s3 --allow-delete
+```
+
+Use `--prefix path/to/dir/` to mount a subdirectory of the bucket. For
+short-lived credentials, use an AWS profile with `credential_process`; mount-s3
+refreshes them automatically.
+
+## What works
+
+| operation | default runtime | `vm_runtime` |
 |---|---|---|
-| list, read | ✅ | ✅ |
-| `open(O_CREAT)` | ❌ `ENOSYS` | ✅ |
-| `mknod(2)` + write | ✅ | ✅ |
-| read back, delete | ✅ | ✅ |
-| overwrite existing | ❌ `EPERM` | ✅ (needs `--allow-overwrite`) |
-| append | ❌ `EPERM` | ❌ `EPERM` |
-| `mmap` on the mount | ❌ `ENOSYS` | ✅ |
-| `mmap` after copying to `/tmp` | ✅ | ✅ |
+| list, read, stat | ✅ | ✅ |
+| create a new file | ✅ via `mknod` (see below) | ✅ |
+| delete (`--allow-delete`) | ✅ | ✅ |
+| overwrite an existing file | ❌ | ✅ (`--allow-overwrite`) |
+| append or write in place | ❌ | ❌ |
+| `mmap` a file on the mount | ❌ | ✅ |
 
-## What you need to know before using this
+Append and in-place writes are an S3 limitation: objects are uploaded whole, in
+order, and cannot be edited after the fact. Write a new object instead.
 
-**A default sandbox cannot mount anything at all.** There is no `CAP_SYS_ADMIN`
-in the capability bounding set, so `mount(2)` fails outright — even `tmpfs`.
-`experimental_options={"enable_docker_in_gvisor": True}` grants it. That option
-also enables raw sockets, which is worth weighing for untrusted workloads.
+## Default runtime: three things to know
 
-**Never pass `--allow-overwrite` on gVisor.** It is the only flag that requires
-a kernel *capability*: mount-s3 calls `add_capabilities(FUSE_ATOMIC_O_TRUNC)`,
-gVisor advertises only `FUSE_MAX_PAGES`, so the call returns `Err(8)` and
-mount-s3's `.expect()` panics. The panic happens during `INIT`, before the reply
-is written, so the mount succeeds from the kernel's point of view and then every
-access to it blocks forever. A wedged mount cannot be `umount`ed — discard the
-sandbox.
+**Create files with `mknod`, not `open(O_CREAT)`.** The usual way of creating a
+file — `open(path, "w")`, shell `>`, `cp`, `tar` — fails with `ENOSYS` on the
+default runtime. Create the file first, then open it for writing:
 
-**`open(O_CREAT)` is the one operation gVisor genuinely breaks.** mountpoint
-does not implement the FUSE `CREATE` opcode and answers `ENOSYS`. Linux catches
-that, sets `fc->no_create`, and retries as `MKNOD` + `OPEN`; gVisor has no such
-fallback and returns `ENOSYS` to userspace. Calling `mknod(2)` yourself performs
-that fallback by hand and works — but almost no real program creates files that
-way, so in practice creation is broken for anything you don't control.
+```python
+os.mknod("/mnt/s3/output.txt", 0o100644)
+with open("/mnt/s3/output.txt", "w") as f:
+    f.write(...)
+```
 
-**`mmap` does not work on any FUSE mount under gVisor.** `ConfigureMMap`
-returns `ENOSYS` unconditionally, which also rules out `execve` of a binary on
-the mount. Copy to local disk first; only the FUSE mount is affected.
+Use `vm_runtime` if your workload creates files through tools you don't
+control.
 
-**Append and seek-then-write fail everywhere.** mountpoint uploads strictly
-sequentially from offset zero, so these are S3 semantics rather than a runtime
-limitation, and no patch or flag changes them.
+**Do not pass `--allow-overwrite`.** On the default runtime it makes mount-s3
+fail during startup in a way that leaves the mount unusable — every access to
+it hangs. If you need to overwrite existing objects, use `vm_runtime`.
 
-## Flags
+**Copy files off the mount before `mmap`-ing or executing them.** Memory-mapping
+a file on the mount fails on the default runtime. Libraries that do this
+include SQLite, safetensors, `numpy.memmap`, and Arrow. Copy to local disk
+first:
 
-| flag | what it gates | enforced where |
-|---|---|---|
-| *(default)* | create new objects only | — |
-| `--allow-delete` | `unlink` | mountpoint, a plain config check |
-| `--allow-overwrite` | replacing an existing object; requires `O_TRUNC` | needs a kernel capability — panics on gVisor |
-| `--read-only` | everything becomes `EROFS` | the kernel, via `MS_RDONLY` |
+```python
+shutil.copy("/mnt/s3/model.safetensors", "/tmp/model.safetensors")
+```
 
-`--allow-delete` and `--allow-overwrite` are separate because the risks differ:
-a delete destroys without replacement, an overwrite is a full-object replace
-that S3 cannot roll back.
+## Choosing a runtime
+
+Use the **default runtime** for read-heavy work, or when you control the code
+that writes files. Use **`vm_runtime`** when arbitrary tools need to create or
+overwrite files, or when you need `mmap`. `vm_runtime` does not support GPUs.
