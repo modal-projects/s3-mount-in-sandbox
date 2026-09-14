@@ -58,14 +58,13 @@ def main():
     )
     print("sandbox:", sb.object_id)
 
-    # --allow-delete enables unlink. Do NOT add --allow-overwrite here: it needs
-    # the FUSE_ATOMIC_O_TRUNC capability, which gVisor never advertises, so
-    # mount-s3 panics during INIT and every later access to /mnt/s3 hangs.
+    # --allow-delete enables unlink; --allow-overwrite lets open(O_TRUNC) replace
+    # an existing object. Both are off by default in mount-s3.
     p = sb.exec("bash", "-c", f"""
 mkdir -p /mnt/s3
 AWS_ACCESS_KEY_ID={KEY} AWS_SECRET_ACCESS_KEY={SECRET} \
 setsid nohup mount-s3 {BUCKET} /mnt/s3 \
-  --endpoint-url {endpoint} --force-path-style --allow-delete \
+  --endpoint-url {endpoint} --force-path-style --allow-delete --allow-overwrite \
   --foreground >/var/log/mount.log 2>&1 </dev/null &
 sleep 8
 grep -q /mnt/s3 /proc/mounts && echo MOUNTED || {{ echo FAILED; tail -5 /var/log/mount.log; }}

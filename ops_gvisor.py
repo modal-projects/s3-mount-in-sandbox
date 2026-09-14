@@ -18,39 +18,23 @@ show("list", lambda: os.listdir(M))
 show("read", lambda: open(f"{M}/greeting.txt").read().strip())
 
 
-# The one thing gVisor breaks. mountpoint-s3 does not implement the FUSE CREATE
-# opcode and answers ENOSYS; Linux catches that, sets fc->no_create and retries
-# as MKNOD+OPEN, but gVisor has no such fallback and returns ENOSYS to userspace.
-# This matters in practice because ~every program creates files this way:
-# shell `>`, open(path, "w"), cp, tar, git.
-def create_the_normal_way():
-    fd = os.open(f"{M}/new.txt", os.O_WRONLY | os.O_CREAT, 0o644)
-    os.close(fd)
-    return "created"
-
-
-show("open(O_CREAT)", create_the_normal_way)  # expect ENOSYS
-
-
-# Workaround: do the fallback by hand. mknod(2) enters gVisor through a
-# different path that sends FUSE_MKNOD directly, which mountpoint implements.
+# Creating a file the normal way: open(O_CREAT), which is also what shell `>`,
+# cp and tar do. mountpoint answers ENOSYS to FUSE CREATE and gVisor
+# retries as MKNOD+OPEN, the same fallback Linux does.
 def create_and_write():
-    os.mknod(f"{M}/new.txt", 0o100644)
-    fd = os.open(f"{M}/new.txt", os.O_WRONLY)
+    fd = os.open(f"{M}/new.txt", os.O_WRONLY | os.O_CREAT, 0o644)
     try:
         return f"wrote {os.write(fd, b'written from the sandbox')} bytes"
     finally:
         os.close(fd)
 
 
-show("mknod + write", create_and_write)
+show("open(O_CREAT) + write", create_and_write)
 show("read back", lambda: open(f"{M}/new.txt").read())
 show("delete", lambda: (os.unlink(f"{M}/new.txt"), "deleted")[1])
 
 
-# Overwriting an existing object needs --allow-overwrite, which cannot be used
-# here: it requires the FUSE_ATOMIC_O_TRUNC capability that gVisor never
-# advertises, so mount-s3 panics at INIT and wedges the mount.
+# Needs --allow-overwrite on the mount; without it mount-s3 answers EPERM.
 def overwrite():
     fd = os.open(f"{M}/greeting.txt", os.O_WRONLY | os.O_TRUNC)
     try:
@@ -59,7 +43,7 @@ def overwrite():
         os.close(fd)
 
 
-show("overwrite existing", overwrite)  # expect EPERM
+show("overwrite existing", overwrite)
 
 
 # Appending is rejected on every runtime: mountpoint uploads strictly

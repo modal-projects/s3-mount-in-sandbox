@@ -4,8 +4,8 @@ The S3 endpoint is a MinIO server running in a separate sandbox, reached over
 the network, so this exercises a real remote endpoint. Point ENDPOINT and the
 credentials at real S3 and nothing else changes.
 
-On a real kernel none of the gVisor limits apply: open(O_CREAT) works,
---allow-overwrite is safe, and mmap works. The trade-offs are no GPUs and no
+Same as mount_gvisor.py on a real kernel. The one difference is that files on
+the mount can be mmap-ed. The trade-offs are no GPUs and no
 Sandbox.reload_volumes().
 
 Run:  python mount_vm.py
@@ -59,7 +59,8 @@ def main():
     )
     print("sandbox:", sb.object_id)
 
-    # --allow-overwrite is safe here: a real kernel advertises FUSE_ATOMIC_O_TRUNC.
+    # --allow-delete enables unlink; --allow-overwrite lets open(O_TRUNC) replace
+    # an existing object. Both are off by default in mount-s3.
     p = sb.exec("bash", "-c", f"""
 mkdir -p /mnt/s3
 AWS_ACCESS_KEY_ID={KEY} AWS_SECRET_ACCESS_KEY={SECRET} \
