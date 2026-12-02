@@ -7,7 +7,7 @@ attach a bucket to a Sandbox that is already running.
 
 ```
 mount_gvisor.py   default runtime         ops_gvisor.py   file operations, runs inside
-mount_vm.py       vm_runtime              ops_vm.py       file operations, runs inside
+mount_vm.py       runtime="vm"            ops_vm.py       file operations, runs inside
 ```
 
 Each script starts a MinIO server in a second Sandbox so the example is
@@ -50,7 +50,7 @@ the bucket. For short-lived credentials, use an AWS profile with
 
 ## What works
 
-| operation | default runtime | `vm_runtime` |
+| operation | default runtime | `runtime="vm"` |
 |---|---|---|
 | list, read, stat | ✅ | ✅ |
 | create a new file | ✅ | ✅ |
@@ -81,5 +81,5 @@ shutil.copy("/mnt/s3/model.safetensors", "/tmp/model.safetensors")
 ## Choosing a runtime
 
 Use the **default runtime** unless your workload `mmap`s files on the mount and
-you cannot copy them to local disk first. In that case use **`vm_runtime`**,
+you cannot copy them to local disk first. In that case use **`runtime="vm"`**,
 which does not support GPUs.

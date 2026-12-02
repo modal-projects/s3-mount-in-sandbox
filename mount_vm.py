@@ -19,10 +19,10 @@ app = modal.App.lookup("s3-mount-example", create_if_missing=True)
 
 KEY, SECRET, BUCKET = "admin", "password123", "data"
 
-server_image = modal.Image.debian_slim().apt_install("curl").run_commands(
-    "curl -fsSL -o /usr/local/bin/minio https://dl.min.io/server/minio/release/linux-amd64/minio",
-    "curl -fsSL -o /usr/local/bin/mc https://dl.min.io/client/mc/release/linux-amd64/mc",
-    "chmod +x /usr/local/bin/minio /usr/local/bin/mc",
+server_image = modal.Image.from_registry("golang:1.25-bookworm").run_commands(
+    "go install github.com/minio/minio@RELEASE.2025-10-15T17-29-55Z && "
+    "go install github.com/minio/mc@RELEASE.2025-08-13T08-35-41Z && "
+    "go clean -cache -modcache",
 )
 
 client_image = modal.Image.debian_slim().apt_install("curl", "fuse3").run_commands(
@@ -55,7 +55,7 @@ def main():
     # A real kernel, so /dev/fuse and CAP_SYS_ADMIN come with the runtime.
     sb = modal.Sandbox.create(
         "sleep", "1200", image=client_image, app=app, timeout=1500,
-        experimental_options={"vm_runtime": True},
+        runtime="vm",
     )
     print("sandbox:", sb.object_id)
 
